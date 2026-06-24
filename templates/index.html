@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Emotion Lens — Real-time Facial Emotion Recognition</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap');
+
+  :root {
+    --bg:        #0a0d14;
+    --surface:   #111827;
+    --card:      #161e2e;
+    --border:    #1e2d45;
+    --cyan:      #00d4ff;
+    --cyan-dim:  rgba(0, 212, 255, 0.12);
+    --green:     #00ff88;
+    --orange:    #ff8c42;
+    --blue:      #4488ff;
+    --text:      #e2e8f0;
+    --muted:     #64748b;
+    --mono:      'Space Mono', monospace;
+    --sans:      'Inter', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ── Header ── */
+  header {
+    padding: 18px 32px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    backdrop-filter: blur(8px);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: rgba(10, 13, 20, 0.85);
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: var(--cyan);
+  }
+
+  .logo-icon {
+    width: 30px;
+    height: 30px;
+    border: 2px solid var(--cyan);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .logo-icon::after {
+    content: '';
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    background: var(--cyan);
+    border-radius: 50%;
+    animation: pulse-dot 2s ease-in-out infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.6); }
+  }
+
+  .status-bar {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 20px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+
+  .status-dot.ok { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .status-dot.warn { background: var(--orange); }
+  .status-dot.live { 
+    background: var(--cyan);
+    box-shadow: 0 0 6px var(--cyan);
+    animation: blink 1s ease-in-out infinite;
+  }
+
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  /* ── Layout ── */
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    gap: 0;
+    max-width: 1280px;
+    margin: 0 auto;
+    width: 100%;
+    padding: 28px 28px;
+    gap: 24px;
+  }
+
+  /* ── Video Panel ── */
+  .video-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .video-wrap {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    overflow: hidden;
+    aspect-ratio: 4/3;
+  }
+
+  #video, #canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 16px;
+  }
+
+  #video { transform: scaleX(-1); }
+  #canvas { transform: scaleX(-1); z-index: 1; }
+
+  .video-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  /* Scanning corners */
+  .corner {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    border-color: var(--cyan);
+    border-style: solid;
+    opacity: 0.7;
+  }
+  .corner.tl { top: 12px; left: 12px; border-width: 2px 0 0 2px; }
+  .corner.tr { top: 12px; right: 12px; border-width: 2px 2px 0 0; }
+  .corner.bl { bottom: 12px; left: 12px; border-width: 0 0 2px 2px; }
+  .corner.br { bottom: 12px; right: 12px; border-width: 0 2px 2px 0; }
+
+  /* Current emotion badge */
+  .emotion-badge {
+    position: absolute;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 20px;
+    background: rgba(10, 13, 20, 0.85);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--border);
+    border-radius: 30px;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    transition: all 0.3s ease;
+    white-space: nowrap;
+  }
+
+  .emotion-badge .badge-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .no-face-msg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 4;
+    background: rgba(10, 13, 20, 0.6);
+    backdrop-filter: blur(4px);
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--muted);
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .no-face-msg .icon { font-size: 32px; opacity: 0.4; }
+  .no-face-msg.hidden { display: none; }
+
+  /* ── Controls ── */
+  .controls {
+    display: flex;
+    gap: 12px;
+  }
+
+  .btn {
+    flex: 1;
+    padding: 12px 20px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    text-transform: uppercase;
+  }
+
+  .btn:hover {
+    border-color: var(--cyan);
+    color: var(--cyan);
+    background: var(--cyan-dim);
+  }
+
+  .btn.primary {
+    background: var(--cyan);
+    color: var(--bg);
+    border-color: var(--cyan);
+  }
+
+  .btn.primary:hover {
+    background: #33ddff;
+    color: var(--bg);
+    box-shadow: 0 0 20px rgba(0,212,255,0.3);
+  }
+
+  .btn.stop {
+    border-color: #ff4466;
+    color: #ff4466;
+  }
+
+  .btn.stop:hover {
+    background: rgba(255, 68, 102, 0.1);
+  }
+
+  /* ── Sidebar ── */
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+  }
+
+  .card-label {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 16px;
+  }
+
+  /* ── BIG emotion display ── */
+  .emotion-display {
+    text-align: center;
+    padding: 28px 20px;
+  }
+
+  .emotion-emoji {
+    font-size: 64px;
+    display: block;
+    margin-bottom: 10px;
+    transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+    filter: drop-shadow(0 0 20px rgba(0,212,255,0.3));
+  }
+
+  .emotion-name {
+    font-family: var(--mono);
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    margin-bottom: 6px;
+    transition: color 0.3s ease;
+  }
+
+  .confidence-text {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .confidence-text span {
+    color: var(--cyan);
+    font-weight: 700;
+  }
+
+  /* ── Probability bars ── */
+  .prob-list { display: flex; flex-direction: column; gap: 12px; }
+
+  .prob-row { display: flex; flex-direction: column; gap: 5px; }
+
+  .prob-meta {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+
+  .prob-label { color: var(--muted); letter-spacing: 0.08em; }
+  .prob-val { color: var(--text); font-weight: 700; }
+
+  .prob-track {
+    height: 6px;
+    background: var(--surface);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  .prob-fill {
+    height: 100%;
+    border-radius: 3px;
+    transition: width 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+    width: 0%;
+  }
+
+  /* ── History log ── */
+  .history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 160px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .history-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    background: var(--surface);
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    animation: slide-in 0.2s ease;
+  }
+
+  @keyframes slide-in {
+    from { opacity: 0; transform: translateX(-8px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  .history-time { color: var(--muted); flex-shrink: 0; }
+  .history-emotion { font-weight: 700; letter-spacing: 0.08em; }
+  .history-conf { color: var(--muted); margin-left: auto; }
+
+  /* ── Stats ── */
+  .stats-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .stat-box {
+    background: var(--surface);
+    border-radius: 10px;
+    padding: 14px;
+    text-align: center;
+  }
+
+  .stat-num {
+    font-family: var(--mono);
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--cyan);
+    line-height: 1;
+    margin-bottom: 4px;
+  }
+
+  .stat-label {
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* ── Alert banner ── */
+  .alert {
+    padding: 12px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+
+  .alert.warn { background: rgba(255, 140, 66, 0.12); border: 1px solid rgba(255, 140, 66, 0.3); color: var(--orange); }
+  .alert.info { background: var(--cyan-dim); border: 1px solid rgba(0, 212, 255, 0.2); color: var(--cyan); }
+
+  /* ── Scan line animation ── */
+  @keyframes scan {
+    0% { top: -2px; opacity: 0; }
+    5% { opacity: 0.6; }
+    95% { opacity: 0.6; }
+    100% { top: 100%; opacity: 0; }
+  }
+
+  .scan-line {
+    position: absolute;
+    left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent 0%, var(--cyan) 50%, transparent 100%);
+    animation: scan 3s linear infinite;
+    z-index: 2;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  .scan-line.active { opacity: 1; }
+
+  /* Responsive */
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <div class="logo-icon"></div>
+    EMOTION LENS
+  </div>
+  <div class="status-bar">
+    <div class="status-pill">
+      <div class="status-dot {% if model_loaded %}ok{% else %}warn{% endif %}"></div>
+      MODEL {% if model_loaded %}READY{% else %}NOT FOUND{% endif %}
+    </div>
+    <div class="status-pill">
+      <div class="status-dot {% if mediapipe_available %}ok{% else %}warn{% endif %}"></div>
+      MEDIAPIPE {% if mediapipe_available %}OK{% else %}MISSING{% endif %}
+    </div>
+    <div class="status-pill" id="live-pill">
+      <div class="status-dot" id="live-dot"></div>
+      <span id="live-label">OFFLINE</span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="video-panel">
+
+    {% if not model_loaded %}
+    <div class="alert warn">
+      ⚠ No trained model found. Run <code>python train_model.py</code> to train the model first, then restart the app.
+    </div>
+    {% endif %}
+
+    {% if not mediapipe_available %}
+    <div class="alert warn">
+      ⚠ MediaPipe not installed. Run <code>pip install mediapipe</code> to enable landmark detection.
+    </div>
+    {% endif %}
+
+    <div class="video-wrap" id="video-wrap">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="canvas"></canvas>
+      <div class="video-overlay">
+        <div class="corner tl"></div>
+        <div class="corner tr"></div>
+        <div class="corner bl"></div>
+        <div class="corner br"></div>
+        <div class="scan-line" id="scan-line"></div>
+      </div>
+      <div class="no-face-msg" id="no-face">
+        <div class="icon">👁</div>
+        <span>Position your face in frame</span>
+      </div>
+      <div class="emotion-badge" id="badge">
+        <div class="badge-dot" id="badge-dot"></div>
+        <span id="badge-text">WAITING...</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn primary" id="start-btn" onclick="startCamera()">▶ START CAMERA</button>
+      <button class="btn stop" id="stop-btn" onclick="stopCamera()" style="display:none">■ STOP</button>
+    </div>
+  </div>
+
+  <div class="sidebar">
+    <!-- Current emotion -->
+    <div class="card emotion-display">
+      <div class="card-label">DETECTED EMOTION</div>
+      <span class="emotion-emoji" id="emotion-emoji">😶</span>
+      <div class="emotion-name" id="emotion-name" style="color: var(--muted)">—</div>
+      <div class="confidence-text">Confidence: <span id="conf-val">—</span></div>
+    </div>
+
+    <!-- Probability bars -->
+    <div class="card">
+      <div class="card-label">CONFIDENCE BREAKDOWN</div>
+      <div class="prob-list">
+        {% for emotion in emotions %}
+        <div class="prob-row">
+          <div class="prob-meta">
+            <span class="prob-label">{{ emotion }}</span>
+            <span class="prob-val" id="prob-val-{{ emotion }}">0%</span>
+          </div>
+          <div class="prob-track">
+            <div class="prob-fill" id="prob-bar-{{ emotion }}"
+              style="background: {% if emotion == 'HAPPY' %}#00ff88{% elif emotion == 'SAD' %}#4488ff{% else %}#ff8c42{% endif %}">
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- Stats -->
+    <div class="card">
+      <div class="card-label">SESSION STATS</div>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-num" id="total-frames">0</div>
+          <div class="stat-label">Detections</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-num" id="avg-conf">—</div>
+          <div class="stat-label">Avg Conf</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-num" id="top-emotion">—</div>
+          <div class="stat-label">Top Emotion</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-num" id="fps-counter">0</div>
+          <div class="stat-label">FPS</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- History -->
+    <div class="card">
+      <div class="card-label">RECENT DETECTIONS</div>
+      <div class="history-list" id="history-list">
+        <div style="color: var(--muted); font-family: var(--mono); font-size: 11px;">No detections yet...</div>
+      </div>
+    </div>
+
+  </div>
+</main>
+
+<script>
+const socket = io();
+let stream = null;
+let sending = false;
+let frameInterval = null;
+let lastFrameTime = Date.now();
+let fpsFrames = 0;
+let fpsTimer = null;
+
+// Session stats
+let totalDetections = 0;
+let confSum = 0;
+const emotionCounts = {};
+
+const EMOTION_CONFIG = {
+  'HAPPY':     { emoji: '😄', color: '#00ff88' },
+  'SAD':       { emoji: '😢', color: '#4488ff' },
+  'SURPRISED': { emoji: '😲', color: '#ff8c42' },
+  'UNKNOWN':   { emoji: '😶', color: '#64748b' },
+};
+
+// History buffer
+const history = [];
+
+async function startCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+    const video = document.getElementById('video');
+    video.srcObject = stream;
+    await video.play();
+
+    document.getElementById('start-btn').style.display = 'none';
+    document.getElementById('stop-btn').style.display = '';
+    document.getElementById('live-dot').className = 'status-dot live';
+    document.getElementById('live-label').textContent = 'LIVE';
+    document.getElementById('scan-line').classList.add('active');
+
+    // FPS counter
+    fpsTimer = setInterval(() => {
+      document.getElementById('fps-counter').textContent = fpsFrames;
+      fpsFrames = 0;
+    }, 1000);
+
+    // Send frame every 120ms (~8fps — enough for real-time without overload)
+    frameInterval = setInterval(sendFrame, 120);
+  } catch (e) {
+    alert('Camera access denied or not available.\n' + e.message);
+  }
+}
+
+function stopCamera() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  clearInterval(frameInterval);
+  clearInterval(fpsTimer);
+  frameInterval = null;
+
+  document.getElementById('start-btn').style.display = '';
+  document.getElementById('stop-btn').style.display = 'none';
+  document.getElementById('live-dot').className = 'status-dot';
+  document.getElementById('live-label').textContent = 'OFFLINE';
+  document.getElementById('scan-line').classList.remove('active');
+  document.getElementById('no-face').classList.remove('hidden');
+  resetUI();
+}
+
+// Separate hidden canvas just for server (no mirror)
+const sendCanvas = document.createElement('canvas');
+const sendCtx = sendCanvas.getContext('2d');
+
+function sendFrame() {
+  if (sending) return;
+  const video = document.getElementById('video');
+  if (!video.videoWidth) return;
+
+  sendCanvas.width = video.videoWidth;
+  sendCanvas.height = video.videoHeight;
+  sendCtx.drawImage(video, 0, 0);
+
+  const dataUrl = sendCanvas.toDataURL('image/jpeg', 0.85);
+
+  sending = true;
+  // Safety: unblock if server takes too long
+  setTimeout(() => { sending = false; }, 3000);
+  socket.emit('video_frame', { image: dataUrl });
+  fpsFrames++;
+}
+
+socket.on('emotion_result', (data) => {
+  sending = false;
+
+  const noFace = document.getElementById('no-face');
+
+  if (!data.face_detected) {
+    noFace.classList.remove('hidden');
+    resetBadge();
+    resetBars();
+    return;
+  }
+
+  noFace.classList.add('hidden');
+
+  const cfg = EMOTION_CONFIG[data.emotion] || EMOTION_CONFIG['UNKNOWN'];
+
+  // Badge
+  document.getElementById('badge-text').textContent = data.emotion;
+  document.getElementById('badge-dot').style.background = cfg.color;
+  document.getElementById('badge-dot').style.boxShadow = `0 0 8px ${cfg.color}`;
+
+  // Big display
+  const emojiEl = document.getElementById('emotion-emoji');
+  emojiEl.textContent = cfg.emoji;
+  emojiEl.style.filter = `drop-shadow(0 0 20px ${cfg.color}60)`;
+  document.getElementById('emotion-name').textContent = data.emotion;
+  document.getElementById('emotion-name').style.color = cfg.color;
+  document.getElementById('conf-val').textContent = data.confidence + '%';
+
+  // Bars
+  if (data.probabilities) {
+    for (const [emo, pct] of Object.entries(data.probabilities)) {
+      const bar = document.getElementById('prob-bar-' + emo);
+      const val = document.getElementById('prob-val-' + emo);
+      if (bar) bar.style.width = pct + '%';
+      if (val) val.textContent = pct + '%';
+    }
+  }
+
+  // Stats
+  totalDetections++;
+  confSum += data.confidence;
+  emotionCounts[data.emotion] = (emotionCounts[data.emotion] || 0) + 1;
+  document.getElementById('total-frames').textContent = totalDetections;
+  document.getElementById('avg-conf').textContent = Math.round(confSum / totalDetections) + '%';
+
+  const topEmo = Object.entries(emotionCounts).sort((a,b) => b[1]-a[1])[0];
+  if (topEmo) document.getElementById('top-emotion').textContent = topEmo[0].slice(0,3);
+
+  // History (throttle: only add if emotion changed or every 3s)
+  const now = new Date();
+  const ts = now.toTimeString().slice(0,8);
+  const last = history[0];
+  if (!last || last.emotion !== data.emotion || (now - last.ts) > 3000) {
+    history.unshift({ emotion: data.emotion, conf: data.confidence, ts: now, tsStr: ts });
+    if (history.length > 20) history.pop();
+    renderHistory();
+  }
+});
+
+function renderHistory() {
+  const list = document.getElementById('history-list');
+  list.innerHTML = history.map(h => {
+    const cfg = EMOTION_CONFIG[h.emotion] || EMOTION_CONFIG['UNKNOWN'];
+    return `<div class="history-item">
+      <span class="history-time">${h.tsStr}</span>
+      <span class="history-emotion" style="color:${cfg.color}">${cfg.emoji} ${h.emotion}</span>
+      <span class="history-conf">${h.conf}%</span>
+    </div>`;
+  }).join('');
+}
+
+function resetBadge() {
+  document.getElementById('badge-text').textContent = 'SCANNING...';
+  document.getElementById('badge-dot').style.background = 'var(--muted)';
+  document.getElementById('badge-dot').style.boxShadow = 'none';
+}
+
+function resetBars() {
+  document.querySelectorAll('.prob-fill').forEach(b => b.style.width = '0%');
+  document.querySelectorAll('.prob-val').forEach(v => v.textContent = '0%');
+}
+
+function resetUI() {
+  resetBadge();
+  resetBars();
+  document.getElementById('emotion-emoji').textContent = '😶';
+  document.getElementById('emotion-name').textContent = '—';
+  document.getElementById('emotion-name').style.color = 'var(--muted)';
+  document.getElementById('conf-val').textContent = '—';
+  document.getElementById('fps-counter').textContent = '0';
+}
+
+socket.on('connect', () => console.log('Connected to server'));
+socket.on('disconnect', () => { document.getElementById('live-dot').className = 'status-dot warn'; });
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+model 
+data 
+data.txt 
+face_landmarker.task 
+__pycache__/ 
+*.pyc 
+venv/ 
